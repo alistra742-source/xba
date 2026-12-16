@@ -378,6 +378,9 @@ async def _shot_worker():
                     pass
                 except Exception as e:
                     _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
+            if _SHOT["err"] and _SHOT["err"] != _SHOT.get("_logged"):
+                _SHOT["_logged"] = _SHOT["err"]
+                print(f"[live] shot error: {_SHOT['err']} (page={url[:60]})", flush=True)
         await asyncio.sleep(max(0.1, 2.0 - (time.monotonic() - t0)))
 
 
