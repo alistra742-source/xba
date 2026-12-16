@@ -542,7 +542,17 @@ def _trim_board(b):
 
 
 async def solve_captcha(page, rng, max_failed_boards=2):
-    """Click the checkbox, then solve boards until pass, or fail after max_failed_boards."""
+    """Click the checkbox, then solve boards until pass, or fail after max_failed_boards.
+
+    Runs on the shared browser loop so the web panel can serve live frames.
+    """
+    import asyncio as _a
+    from shortcuts import runtime as _rt
+    task = _a.run_coroutine_threadsafe(_solve_captcha(page, rng, max_failed_boards), _rt.loop())
+    return task.result()
+
+
+async def _solve_captcha(page, rng, max_failed_boards=2):
     boards = []
     frame = await _find_hcaptcha_frame(page, timeout=10.0)
     if frame is None:

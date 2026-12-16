@@ -27,5 +27,7 @@ RUN python -m camoucat fetch
 COPY . .
 RUN mkdir -p /data/profiles /data/boards /data/fails
 
-ENV PROFILE_ROOT=/data/profiles
+ENV PROFILE_ROOT=/data/profiles \
+    DATA_DIR=/data
+EXPOSE 8080
 CMD ["python", "-u", "main.py"]

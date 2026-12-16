@@ -18,6 +18,7 @@ except ImportError:
     from camoufox.async_api import AsyncCamoucat
 
 from shortcuts.answer import solve_captcha, click_captcha_checkbox, human_click
+from shortcuts import runtime
 from shortcuts.humanize_cfg import humanize_dict
 from shortcuts.idle import new_idle_rng, bored_mouse
 
@@ -85,6 +86,7 @@ async def launch_browser(acc_id, prefs=None):
     if prefs:
         kwargs["firefox_user_prefs"] = prefs
     ctx = await AsyncCamoucat(**kwargs).__aenter__()
+    runtime.loop()
     return ctx
 
 
@@ -595,7 +597,13 @@ def _report(results, max_accounts):
 
 # ---------- test mode ----------
 
-async def run_test():
+def run_test(stop=None):
+    """Run the test on the shared browser loop. Returns a concurrent.futures.Future."""
+    task = asyncio.run_coroutine_threadsafe(_run_test(stop), runtime.loop())
+    return task
+
+
+async def _run_test(stop=None):
     max_accounts = int(os.environ.get("MAX_ACCOUNTS", "20"))
     invites = [u.strip() for u in os.environ.get("INVITES", "").split(",") if u.strip()]
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -605,6 +613,9 @@ async def run_test():
     stop_reason = None
 
     while next_acc <= max_accounts:
+        if stop is not None and stop.is_set():
+            stop_reason = "stopped"
+            break
         if len(results) >= 5:
             passed = sum(1 for r in results if r["ok"])
             if passed == 0:
@@ -619,12 +630,16 @@ async def run_test():
             print(f"[run] browser launch for accounts {chunk[0]}..{chunk[-1]}", flush=True)
             ctx = await launch_browser(f"run_{chunk[0]}")
             for acc_id in chunk:
+                if stop is not None and stop.is_set():
+                    stop_reason = "stopped"
+                    break
                 rng = new_idle_rng()
                 rec = _new_record(acc_id)
                 t0 = time.monotonic()
                 page = None
                 try:
                     page = await first_page(ctx)
+                    runtime.set_page(page)
                     mail = TempMail(rng)
                     ok, stage, err = await run_account(ctx, acc_id, rng, mail, invites, rec)
                 except asyncio.CancelledError:
@@ -658,6 +673,7 @@ async def run_test():
                 print(f"[stop] {stop_reason}. Stopping.", flush=True)
                 break
         finally:
+            runtime.set_page(None)
             if ctx is not None:
                 with contextlib.suppress(Exception):
                     await close_browser(ctx)

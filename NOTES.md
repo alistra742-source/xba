@@ -59,10 +59,44 @@ Unknown until first run. Watch: image build size (~3.5-4.5 GB), xvfb virtual lau
 - Agent answer time (1.5-4 s) was an estimate before; now measured per board.
 - If the model is unsure, the board fails instead of guessing.
 
+## Web panel + challenge relay (Railway)
+
+`main.py` starts an aiohttp panel on `$PORT` in every mode except `preflight`.
+The panel and the test run share one asyncio loop, so live frames come from the real browser.
+
+Routes:
+- `GET /` — control page: live view, challenge box, Start/Stop buttons.
+- `GET /live` — MJPEG stream (one JPEG per `LIVE_FPS`, default 2.5/s, quality 70).
+- `GET /api/status` — `{running, page, has_page, pending}`.
+- `POST /api/start`, `POST /api/stop` — start/stop the configured run (same as `MODE=test`).
+- `GET /api/challenge?timeout=25` — long-poll. Returns the next board `{id, board_id, prompt_text, screenshot, image_px, template, instructions, note}` or 204 after the timeout. A board is sent once.
+- `GET /api/screenshot/<id>` — the challenge PNG.
+- `POST /api/challenge/<id>/answer` — JSON answer (same shape as `<id>.answer.json`). Written to `/data/boards/<id>.answer.json`; the solver picks it up within 0.2 s.
+- `POST /api/challenge/<id>/skip` — writes `{unsure:true}`, board fails with no click.
+
+Env vars: `MODE=web` (panel only, press Start) or `MODE=test` (default, panel + run on boot). `ACCESS_KEY` protects every route (cookie `key=<ACCESS_KEY>`, or `?key=` on API calls); leave it unset only for private deploys. `LIVE_FPS`, `BOARD_KEEP_S` (default 900) optional.
+
+Site side (example, JS):
+```js
+const poll = async () => {
+  const base = "https://<your-railway-domain>";
+  while (true) {
+    const r = await fetch(base + "/api/challenge?timeout=25");
+    if (r.status === 204) continue;
+    const c = await r.json();
+    // show c.prompt_text and base + "/api/screenshot/" + c.id
+    const answer = {board_type:"grid", prompt_text:c.prompt_text, reasoning:"", grid:{rows:3, cols:3, picks:[[1,1]]}, confidence:0.9, unsure:false};
+    await fetch(base + "/api/challenge/" + c.id + "/answer", {method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify(answer)});
+  }
+};
+```
+If `ACCESS_KEY` is set, append `?key=<ACCESS_KEY>` to each URL (the browser needs it too; for images set it as an `<img>` src query).
+
 ## Deploy notes
 - Railway: new project from the GitHub repo, builder = Dockerfile. Volume at `/data`. Single replica, 1 browser at a time. Do not scale replicas (Camoufox issue #709).
 - Env vars (Railway only, never git): `MODE` (`preflight` | `test`), `PROXY_SERVER`, `PROXY_USER`, `PROXY_PASS`, `MAX_ACCOUNTS=20`, optional `INVITES` (comma-separated), `ANSWER_TIMEOUT_S` (default 90), `TEMPMAIL_BASE` (default `https://api.mail.tm`).
 - Run `MODE=preflight` first. Read the log lines `a)`, `b)`, `c)`. Then run `MODE=test`. Test mode runs preflight first and aborts on fail.
-- No public port needed. If Railway asks for a healthcheck, `$PORT` is served with 200 OK inside `main.py`.
+- Public port: Railway routes to `$PORT` (settings -> Networking -> Generate Domain or add the port). `railway.toml` sets Dockerfile builder and the `/data` volume. Set `ACCESS_KEY` for any public deployment.
+- Railway injects `PORT`; the panel listens on `0.0.0.0:$PORT`. One replica only (one browser).
 - Free/Trial sleeps when idle: keep the test under ~1 hour; Hobby/Trial RAM is needed (Free 0.5 GB is too small).
 - Do not push to git unless asked. No buying anything. Stop and report when the 20-account test is done.

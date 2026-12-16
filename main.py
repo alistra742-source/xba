@@ -1,54 +1,64 @@
-"""Service entry: MODE=preflight | test (default test). Optional tiny health server on $PORT."""
+"""Service entry: MODE=preflight | test (default test) | web (panel + test). Optional health port on $PORT.
+
+The web panel always binds to $PORT when it is set. MODE:
+  web        -> only the panel; press Start (POST /api/start) to run the test.
+  test       -> panel + automatic test run (default).
+  preflight  -> exit after the preflight check.
+"""
 import asyncio
-import contextlib
 import os
 import sys
+from contextlib import suppress
 
+from aiohttp import web
+
+from shortcuts import runtime
+from shortcuts.web import BOARDS, make_app
 from shortcuts.step1 import preflight, run_test
-
-
-async def _health_server(port):
-    async def handle(reader, writer):
-        with contextlib.suppress(Exception):
-            await reader.read(2048)
-            writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
-                b"Content-Length: 2\r\nConnection: close\r\n\r\nOK"
-            )
-            await writer.drain()
-        with contextlib.suppress(Exception):
-            writer.close()
-            await writer.wait_closed()
-
-    return await asyncio.start_server(handle, "0.0.0.0", port)
 
 
 async def main():
     mode = os.environ.get("MODE", "test").strip().lower()
     port_raw = os.environ.get("PORT", "").strip()
-    server = None
+
+    if mode == "preflight":
+        ok = await preflight()
+        sys.exit(0 if ok else 1)
+
+    if mode not in ("test", "web"):
+        print(f"[main] unknown MODE={mode!r} (use preflight, test or web)", flush=True)
+        sys.exit(2)
+
+    # bind the shared loop first so the panel and the test share one loop
+    runtime.loop()
+    runner = None
     if port_raw:
-        with contextlib.suppress(Exception):
-            server = await _health_server(int(port_raw))
-            print(f"[health] listening on 0.0.0.0:{port_raw}", flush=True)
+        app = make_app()
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "0.0.0.0", int(port_raw))
+        await site.start()
+        BOARDS.start(asyncio.get_running_loop())
+        print(f"[web] panel on 0.0.0.0:{port_raw}/ (live: /live)", flush=True)
+
     try:
-        if mode == "preflight":
-            ok = await preflight()
-            sys.exit(0 if ok else 1)
-        elif mode == "test":
-            ok = await preflight()
-            if not ok:
-                print("[main] preflight failed; not starting test.", flush=True)
-                sys.exit(1)
-            await run_test()
+        if mode == "web":
+            print("[main] MODE=web: panel only; start a run from the panel or POST /api/start", flush=True)
+            await asyncio.Event().wait()
         else:
-            print(f"[main] unknown MODE={mode!r} (use preflight or test)", flush=True)
-            sys.exit(2)
+            task = run_test()
+            while not task.done():
+                try:
+                    await asyncio.wrap_future(task)
+                except asyncio.CancelledError:
+                    raise
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        pass
     finally:
-        if server is not None:
-            server.close()
-            with contextlib.suppress(Exception):
-                await server.wait_closed()
+        BOARDS._stop = True
+        if runner is not None:
+            with suppress(Exception):
+                await runner.cleanup()
 
 
 if __name__ == "__main__":

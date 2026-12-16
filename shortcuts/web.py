@@ -1,0 +1,440 @@
+"""Railway web panel: live Camoufox view + challenge relay + start/stop test.
+
+Routes:
+  GET  /                         control page (live view, challenge box, run buttons)
+  GET  /live                     MJPEG stream of the browser (one JPEG every ~0.4 s)
+  GET  /api/status               {running, page, pending}
+  POST /api/start                start the configured run (same as MODE=test)
+  POST /api/stop                 stop the running test
+  GET  /api/challenge            long-poll: next board request (screenshot + template)
+  POST /api/challenge/<id>/answer  send the answer for a board
+  POST /api/challenge/<id>/skip    give up on a board (it fails with SKIPPED)
+  POST /api/challenge/<id>/ack     mark a delivered question as seen (optional)
+
+Security: if ACCESS_KEY is set on Railway, every request needs ?key=<ACCESS_KEY>
+(API clients) or the cookie set by the page's key button. Without ACCESS_KEY the
+panel is open — set ACCESS_KEY for any public deployment.
+"""
+import asyncio
+import contextlib
+import json
+import os
+import time
+
+from aiohttp import web
+
+from shortcuts import runtime
+from shortcuts.answer import BOARDS_DIR
+
+ACCESS_KEY = os.environ.get("ACCESS_KEY", "").strip()
+LIVE_FPS = float(os.environ.get("LIVE_FPS", "2.5"))
+BOARD_KEEP_S = float(os.environ.get("BOARD_KEEP_S", "900"))
+_SETTLE_S = 0.35
+
+
+def _authed(request):
+    if not ACCESS_KEY:
+        return True
+    if request.cookies.get("key") == ACCESS_KEY:
+        return True
+    return request.query.get("key") == ACCESS_KEY
+
+
+def _closed(reason):
+    if reason == "not running":
+        return web.json_response({"error": "no test is running"}, status=404)
+    return web.json_response({"error": "test already running"}, status=409)
+
+
+@web.middleware
+async def _auth_mw(request, handler):
+    if _authed(request):
+        return await handler(request)
+    if request.path.startswith("/api/"):
+        return web.json_response({"error": "bad key"}, status=401)
+    raise web.HTTPUnauthorized()
+
+
+def _page_html():
+    return _PAGE_HTML.replace("__AUTH__", "1" if ACCESS_KEY else "0")
+
+
+# ---------- background job: index boards written to /data/boards ----------
+
+class BoardIndex:
+    """Tracks request/answer files in BOARDS_DIR and wakes waiting HTTP clients."""
+
+    def __init__(self):
+        self.pending = {}          # board_id -> request json (not yet delivered)
+        self.events = {}           # board_id -> asyncio.Event (answer written)
+        self.answers = {}          # board_id -> last answer json for this board
+        self._new_ev = None
+        self._task = None
+        self._stop = False
+
+    def start(self, loop):
+        if self._task is None:
+            self._new_ev = asyncio.Event()
+            self._task = loop.create_task(self._scan())
+
+    def wake_new(self):
+        if self._new_ev is not None:
+            self._new_ev.set()
+
+    async def wait_new(self, timeout):
+        if self._new_ev is None:
+            await asyncio.sleep(timeout)
+            return
+        self._new_ev.clear()
+        if self.pending:
+            self._new_ev.set()
+            return
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._new_ev.wait(), timeout=timeout)
+
+    async def _scan(self):
+        seen = set()
+        while not self._stop:
+            try:
+                names = os.listdir(BOARDS_DIR)
+            except FileNotFoundError:
+                names = []
+            now = time.time()
+            for name in names:
+                if not name.endswith(".request.json"):
+                    continue
+                req_path = os.path.join(BOARDS_DIR, name)
+                bid = name[:-len(".request.json")]
+                if bid in seen:
+                    continue
+                try:
+                    if now - os.path.getmtime(req_path) > BOARD_KEEP_S:
+                        seen.add(bid)
+                        continue
+                    with open(req_path, "r", encoding="utf-8") as f:
+                        req = json.load(f)
+                except Exception:
+                    continue
+                if req.get("failed"):
+                    seen.add(bid)
+                    continue
+                if os.path.exists(os.path.join(BOARDS_DIR, bid + ".answer.json")):
+                    seen.add(bid)
+                    continue
+                seen.add(bid)
+                req["id"] = bid
+                req.pop("answer_path", None)
+                self.pending[bid] = req
+                self.events[bid] = asyncio.Event()
+                self.wake_new()
+            await asyncio.sleep(0.15)
+
+
+BOARDS = BoardIndex()
+
+
+def _deliver():
+    """Pops the oldest pending board, marks it delivered."""
+    if not BOARDS.pending:
+        return None
+    bid = next(iter(BOARDS.pending))
+    req = BOARDS.pending.pop(bid)
+    with contextlib.suppress(Exception):
+        os.unlink(os.path.join(BOARDS_DIR, bid + ".request.json"))
+    return req
+
+
+# ---------- routes ----------
+
+async def index(request):
+    return web.Response(text=_page_html(), content_type="text/html", charset="utf-8")
+
+
+async def status(request):
+    st = runtime.status()
+    st["pending"] = BOARDS.pending
+    return web.json_response(st)
+
+
+async def api_start(request):
+    ok, msg = runtime.start_test(runtime.loop())
+    if not ok:
+        return _closed(msg)
+    return web.json_response({"started": True})
+
+
+async def api_stop(request):
+    ok, msg = runtime.stop_test()
+    if not ok:
+        return _closed(msg)
+    return web.json_response({"stopped": True})
+
+
+# ---- challenge relay ----
+
+async def api_challenge(request):
+    """Long-poll: sends the challenge (screenshot + template) to the site."""
+    timeout = float(request.query.get("timeout", "25"))
+    timeout = max(1.0, min(timeout, 60.0))
+    deadline = time.monotonic() + timeout
+    while True:
+        if BOARDS.pending:
+            break
+        if time.monotonic() >= deadline:
+            return web.Response(status=204)
+        await BOARDS.wait_new(min(1.0, max(0.05, deadline - time.monotonic())))
+    return web.json_response(_deliver())
+
+
+async def api_screenshot(request):
+    bid = request.match_info["id"]
+    if not bid.replace("_", "").isalnum():
+        return web.json_response({"error": "bad id"}, status=400)
+    path = os.path.join(BOARDS_DIR, bid + ".png")
+    if not os.path.exists(path):
+        return web.json_response({"error": "no screenshot"}, status=404)
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+async def api_answer(request):
+    bid = request.match_info["id"]
+    if not bid.replace("_", "").isalnum():
+        return web.json_response({"error": "bad id"}, status=400)
+    ans = await request.json()
+    tmp = os.path.join(BOARDS_DIR, bid + ".answer.json.tmp")
+    dst = os.path.join(BOARDS_DIR, bid + ".answer.json")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(ans, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, dst)
+    BOARDS.answers[bid] = ans
+    ev = BOARDS.events.get(bid)
+    if ev is not None:
+        ev.set()
+    return web.json_response({"ok": True})
+
+
+async def api_skip(request):
+    bid = request.match_info["id"]
+    tmp = os.path.join(BOARDS_DIR, bid + ".answer.json.tmp")
+    dst = os.path.join(BOARDS_DIR, bid + ".answer.json")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write('{"unsure": true, "confidence": 0}')
+    os.replace(tmp, dst)
+    ev = BOARDS.events.get(bid)
+    if ev is not None:
+        ev.set()
+    return web.json_response({"ok": True})
+
+
+# ---- live view ----
+
+_JPEG_OPTS = {"type": "jpeg", "quality": 70, "timeout": 5000}
+
+
+async def _grab(page):
+    try:
+        return await asyncio.wait_for(page.screenshot(**_JPEG_OPTS), timeout=4.0)
+    except Exception:
+        return None
+
+
+async def live(request):
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
+    await resp.prepare(request)
+    interval = 1.0 / max(0.5, LIVE_FPS)
+    try:
+        while True:
+            page = runtime.page()
+            jpg = None
+            if page is not None:
+                jpg = await _grab(page)
+            if jpg:
+                await resp.write(
+                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    + str(len(jpg)).encode() + b"\r\nX-When: " + str(time.time()).encode()
+                    + b"\r\n\r\n" + jpg + b"\r\n"
+                )
+            else:
+                await resp.write(b"--frame\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nidle.\r\n")
+            await asyncio.sleep(interval)
+    except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            await resp.write_eof()
+    return resp
+
+
+def make_app():
+    app = web.Application(middlewares=[_auth_mw], client_max_size=1024 * 1024)
+    app.router.add_get("/", index)
+    app.router.add_get("/live", live)
+    app.router.add_get("/api/status", status)
+    app.router.add_post("/api/start", api_start)
+    app.router.add_post("/api/stop", api_stop)
+    app.router.add_get("/api/challenge", api_challenge)
+    app.router.add_get("/api/screenshot/{id}", api_screenshot)
+    app.router.add_post("/api/challenge/{id}/answer", api_answer)
+    app.router.add_post("/api/challenge/{id}/skip", api_skip)
+    return app
+
+
+_PAGE_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camoufox live panel</title>
+<style>
+  :root { color-scheme: dark; --bg:#111318; --panel:#1a1e26; --line:#2c3340; --text:#e6e9ef; --muted:#8b94a3; --accent:#4f9cf9; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0 8px 0 0; font-weight:600; }
+  button { background:#242a35; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 12px; cursor:pointer; font:inherit; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#0b1220; font-weight:600; }
+  button.danger { background:#3a1d22; border-color:#5c2a32; }
+  button:disabled { opacity:.45; cursor:default; }
+  #status { margin-left:auto; color:var(--muted); font-size:12px; }
+  .wrap { display:grid; grid-template-columns: 1fr 380px; gap:16px; padding:16px; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .card h2 { font-size:13px; margin:0 0 8px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  #live { width:100%; display:block; border-radius:6px; background:#000; min-height:200px; }
+  #challenge { display:none; }
+  #challenge.show { display:block; }
+  #shot { width:100%; border-radius:6px; border:1px solid var(--line); background:#000; display:block; }
+  #prompt { margin:8px 0; font-weight:600; }
+  #note { margin:0 0 8px; color:#f0b35a; font-size:12px; white-space:pre-wrap; }
+  textarea { width:100%; box-sizing:border-box; background:#0e1116; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px; font:12px/1.4 ui-monospace, monospace; min-height:190px; resize:vertical; }
+  .row { display:flex; gap:8px; margin-top:8px; }
+  #msg { color:var(--muted); font-size:12px; margin-top:8px; min-height:16px; }
+  #msg.err { color:#ff7b7b; }
+  #msg.ok { color:#7bd88f; }
+  .hint { color:var(--muted); font-size:12px; white-space:pre-wrap; }
+  #keys { display:none; margin-top:8px; }
+  #keys input { background:#0e1116; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  #log { color:var(--muted); font-size:12px; margin-top:10px; white-space:pre-wrap; max-height:140px; overflow:auto; }
+  .keybar { padding:8px 16px; background:#2a2214; color:#f0b35a; display:none; align-items:center; gap:8px; border-bottom:1px solid var(--line); }
+  .keybar.show { display:flex; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Camoufox live panel</h1>
+  <button id="btnStart" class="primary">Start run</button>
+  <button id="btnStop" class="danger">Stop</button>
+  <span id="status">checking...</span>
+</header>
+<div id="keybar" class="keybar">Access key required. <input id="keyInput" placeholder="ACCESS_KEY"> <button id="keyBtn">Unlock</button></div>
+<div class="wrap">
+  <section class="card">
+    <h2>Live browser view</h2>
+    <img id="live" alt="Live Camoufox view">
+    <div id="log"></div>
+  </section>
+  <section class="card" id="challenge">
+    <h2>Challenge <span id="bid" style="text-transform:none;color:var(--muted)"></span></h2>
+    <img id="shot" alt="Challenge screenshot">
+    <div id="prompt"></div>
+    <div id="note"></div>
+    <textarea id="answer" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="btnSend" class="primary">Send answer</button>
+      <button id="btnSkip" class="danger">Skip</button>
+      <button id="btnTemplate">Fill template</button>
+    </div>
+    <div id="msg"></div>
+  </section>
+  <section class="card" id="idleCard">
+    <h2>Challenge</h2>
+    <div class="hint">No challenge waiting. The browser is starting, or the live page is waiting for the next board.
+The site can pull challenges with GET /api/challenge and answer with POST /api/challenge/:id/answer.</div>
+  </section>
+</div>
+<script>
+(() => {
+  const AUTH = __AUTH__ === 1;
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('key')) document.cookie = 'key=' + encodeURIComponent(qs.get('key')) + '; path=/; samesite=lax';
+  const $ = (id) => document.getElementById(id);
+  const live = $('live'), msg = $('msg'), challenge = $('challenge'), idleCard = $('idleCard');
+  const TEMPLATES = {
+    grid: {board_type:"grid", prompt_text:"", reasoning:"", grid:{rows:3, cols:3, picks:[[1,1]]}, drag:{from:[0,0], to:[0,0]}, clicks:[[0,0]], confidence:0.9, unsure:false},
+    drag_tile: {board_type:"drag_tile", prompt_text:"", reasoning:"", grid:{rows:3, cols:3, picks:[[1,1]]}, drag:{from:[0,0], to:[0,0]}, clicks:[[0,0]], confidence:0.9, unsure:false},
+    pipe: {board_type:"pipe", prompt_text:"", reasoning:"", grid:{rows:3, cols:3, picks:[[1,1]]}, drag:{from:[0,0], to:[0,0]}, clicks:[[0,0]], confidence:0.9, unsure:false},
+    click_object: {board_type:"click_object", prompt_text:"", reasoning:"", grid:{rows:3, cols:3, picks:[[1,1]]}, drag:{from:[0,0], to:[0,0]}, clicks:[[0,0]], confidence:0.9, unsure:false},
+  };
+  let current = null;
+  const log = (...a) => { const l = $('log'); l.textContent = (new Date().toLocaleTimeString() + ' ' + a.join(' ') + '\n' + l.textContent).slice(0, 4000); };
+  async function api(path, opts) {
+    const r = await fetch(path, Object.assign({credentials:'same-origin'}, opts||{}));
+    if (r.status === 401) { $('keybar').classList.add('show'); }
+    return r;
+  }
+  async function refreshStatus() {
+    try {
+      const r = await api('/api/status'); if (!r.ok) return;
+      const s = await r.json();
+      $('status').textContent = (s.running ? 'running' : 'idle') + (s.has_page ? ' - ' + (s.page || 'new tab').replace(/^https?:\/\//,'').slice(0,60) : '');
+      $('btnStart').disabled = s.running; $('btnStop').disabled = !s.running;
+    } catch (e) {}
+  }
+  setInterval(refreshStatus, 2000); refreshStatus();
+  function liveTick() { live.src = '/live?t=' + Date.now(); }
+  liveTick();
+
+  $('keyBtn').onclick = () => { const k = $('keyInput').value.trim(); if (!k) return; document.cookie = 'key=' + encodeURIComponent(k) + '; path=/; samesite=lax'; location.reload(); };
+  $('btnStart').onclick = async () => { const r = await api('/api/start', {method:'POST'}); const j = await r.json().catch(()=>({})); log('start:', r.ok ? 'ok' : (j.error||r.status)); refreshStatus(); };
+  $('btnStop').onclick = async () => { const r = await api('/api/stop', {method:'POST'}); const j = await r.json().catch(()=>({})); log('stop:', r.ok ? 'ok' : (j.error||r.status)); refreshStatus(); };
+
+  function show(c) {
+    current = c;
+    challenge.classList.add('show'); idleCard.style.display = 'none';
+    $('bid').textContent = c.id;
+    $('prompt').textContent = c.prompt_text || '';
+    $('note').textContent = c.note || '';
+    $('shot').src = '/api/screenshot/' + encodeURIComponent(c.id) + '?t=' + Date.now();
+    msg.textContent = ''; msg.className = '';
+    $('answer').value = JSON.stringify(TEMPLATES.grid, null, 2);
+    $('btnTemplate').onclick = () => { $('answer').value = JSON.stringify(TEMPLATES.grid, null, 2); };
+  }
+  $('btnTemplate').onclick = () => { if (current) $('answer').value = JSON.stringify(TEMPLATES.grid, null, 2); };
+  $('btnSend').onclick = async () => {
+    if (!current) return;
+    let ans;
+    try { ans = JSON.parse($('answer').value); } catch (e) { msg.textContent = 'JSON error: ' + e.message; msg.className = 'err'; return; }
+    if(!ans.clicks) ans.clicks = [];
+    const r = await api('/api/challenge/' + encodeURIComponent(current.id) + '/answer', {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(ans)});
+    if (r.ok) { msg.textContent = 'Answer sent. Waiting for the next board...'; msg.className = 'ok'; log('answered', current.id, ans.board_type); current = null; challenge.classList.remove('show'); idleCard.style.display = ''; }
+    else { msg.textContent = 'Send failed: ' + r.status; msg.className = 'err'; }
+  };
+  $('btnSkip').onclick = async () => {
+    if (!current) return;
+    await api('/api/challenge/' + encodeURIComponent(current.id) + '/skip', {method:'POST'});
+    msg.textContent = 'Skipped.'; msg.className = '';
+    current = null; challenge.classList.remove('show'); idleCard.style.display = '';
+  };
+  async function poll() {
+    for (;;) {
+      try {
+        const r = await api('/api/challenge?timeout=25');
+        if (r.status === 204) continue;
+        if (!r.ok) { await new Promise(res => setTimeout(res, 2000)); continue; }
+        const c = await r.json();
+        if (c && c.id) { log('challenge', c.id, c.prompt_text || ''); show(c); }
+      } catch (e) { await new Promise(res => setTimeout(res, 1500)); }
+    }
+  }
+  poll();
+})();
+</script>
+</body>
+</html>
+"""
