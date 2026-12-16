@@ -85,7 +85,9 @@ async def launch_browser(acc_id, prefs=None):
     }
     if prefs:
         kwargs["firefox_user_prefs"] = prefs
+    print(f"[browser] launching acc={acc_id} proxy={kwargs.get('proxy', {}).get('server')}", flush=True)
     ctx = await AsyncCamoucat(**kwargs).__aenter__()
+    print(f"[browser] launched acc={acc_id}", flush=True)
     runtime.loop()
     return ctx
 
@@ -599,7 +601,18 @@ def _report(results, max_accounts):
 
 def run_test(stop=None):
     """Run the test on the shared browser loop. Returns a concurrent.futures.Future."""
-    task = asyncio.run_coroutine_threadsafe(_run_test(stop), runtime.loop())
+    async def _guard():
+        try:
+            return await _run_test(stop)
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            import traceback
+            print("[run] fatal:", flush=True)
+            traceback.print_exc()
+            raise
+
+    task = asyncio.run_coroutine_threadsafe(_guard(), runtime.loop())
     return task
 
 
