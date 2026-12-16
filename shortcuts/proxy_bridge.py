@@ -100,11 +100,17 @@ async def ensure_bridge(upstream_url):
     scheme, host, port, user, pw = _parse(upstream_url)
     auth_value = base64.b64encode(f"{user}:{pw}".encode()).decode().encode() if user else b""
 
-    async def _client_cb(r, w):
-        await _handle(r, w, scheme, host, port, auth_value)
+    tasks = set()
+
+    def _client_cb(r, w):
+        task = asyncio.get_running_loop().create_task(_handle(r, w, scheme, host, port, auth_value))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return task
 
     server = await asyncio.start_server(_client_cb, "127.0.0.1", 0)
     _BRIDGE["server"] = server
+    _BRIDGE["tasks"] = tasks
     _BRIDGE["port"] = server.sockets[0].getsockname()[1]
     _BRIDGE["upstream"] = upstream_url
     _BRIDGE["task"] = True

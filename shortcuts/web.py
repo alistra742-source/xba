@@ -231,10 +231,27 @@ async def api_skip(request):
 _JPEG_OPTS = {"type": "jpeg", "quality": 70, "timeout": 5000}
 
 
+_GRAB = {"task": None}
+
+
 async def _grab(page):
+    """One screenshot at a time; never block the live loop on a slow browser."""
+    prev = _GRAB["task"]
+    if prev is not None and not prev.done():
+        return None
+    task = asyncio.get_running_loop().create_task(page.screenshot(**_JPEG_OPTS))
+    _GRAB["task"] = task
+
+    def _done(t):
+        if not t.cancelled() and t.exception() is not None:
+            pass
+
+    task.add_done_callback(_done)
     try:
-        return await asyncio.wait_for(page.screenshot(**_JPEG_OPTS), timeout=4.0)
+        return await asyncio.wait_for(asyncio.shield(task), timeout=4.0)
     except Exception:
+        with contextlib.suppress(Exception):
+            task.cancel()
         return None
 
 

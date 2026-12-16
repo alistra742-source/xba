@@ -66,7 +66,6 @@ def stop_test():
     if task is None or task.done():
         return False, "not running"
     stop.set()
-    task.cancel()
     return True, "stop requested"
 
 

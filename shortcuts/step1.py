@@ -102,8 +102,19 @@ async def launch_browser(acc_id, prefs=None):
         "persistent_context": True,
         "user_data_dir": user_dir,
     }
+    fp = {
+        "dom.ipc.processCount": 1,
+        "dom.ipc.processCount.extension": 1,
+        "browser.cache.memory.enable": False,
+        "browser.cache.memory.capacity": 0,
+        "browser.sessionhistory.max_total_viewers": 0,
+        "browser.sessionstore.max_tabs_undo": 0,
+        "browser.sessionstore.max_windows_undo": 0,
+        "accessibility.force_disabled": 1,
+    }
     if prefs:
-        kwargs["firefox_user_prefs"] = prefs
+        fp.update(prefs)
+    kwargs["firefox_user_prefs"] = fp
     print(f"[browser] launching acc={acc_id} proxy={kwargs.get('proxy', {}).get('server')}", flush=True)
     ctx = await AsyncCamoucat(**kwargs).__aenter__()
     print(f"[browser] launched acc={acc_id}", flush=True)
