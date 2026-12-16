@@ -378,10 +378,41 @@ async def _shot_worker():
                     pass
                 except Exception as e:
                     _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
+                    if time.time() - _SHOT["ts"] > 5.0 and not _SHOT.get("_cdp_busy"):
+                        _SHOT["_cdp_busy"] = True
+                        try:
+                            fb = await _cdp_shot(page)
+                        finally:
+                            _SHOT["_cdp_busy"] = False
+                        if fb:
+                            _SHOT["jpg"] = fb
+                            _SHOT["ts"] = time.time()
+                            _SHOT["err"] = None
             if _SHOT["err"] and _SHOT["err"] != _SHOT.get("_logged"):
                 _SHOT["_logged"] = _SHOT["err"]
                 print(f"[live] shot error: {_SHOT['err']} (page={url[:60]})", flush=True)
         await asyncio.sleep(max(0.1, 2.0 - (time.monotonic() - t0)))
+
+
+async def _cdp_shot(page, timeout=4.0):
+    """Fallback screenshot through a fresh CDP session (Playwright screenshot can stall mid-navigation)."""
+    sess = None
+    try:
+        sess = await asyncio.wait_for(page.context.new_cdp_session(page), timeout=timeout)
+        res = await asyncio.wait_for(
+            sess.send("Page.captureScreenshot", {"format": "jpeg", "quality": 60}), timeout=timeout
+        )
+        data = res.get("data")
+        if data:
+            import base64
+            return base64.b64decode(data)
+    except Exception:
+        return None
+    finally:
+        if sess is not None:
+            with contextlib.suppress(Exception):
+                await sess.detach()
+    return None
 
 
 async def live_jpg(request):
