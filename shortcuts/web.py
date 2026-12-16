@@ -48,7 +48,7 @@ def _closed(reason):
 
 @web.middleware
 async def _auth_mw(request, handler):
-    if _authed(request):
+    if request.path == "/" or _authed(request):
         return await handler(request)
     if request.path.startswith("/api/"):
         return web.json_response({"error": "bad key"}, status=401)

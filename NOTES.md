@@ -76,7 +76,7 @@ Routes:
 
 Proxy: Railway blocks outbound port 8080. Set `PROXY_SERVER` to the provider's TLS port (for nullproxies: `https://global.nullproxies.com:8443`). On an `https://` PROXY_SERVER the app starts a local bridge (`shortcuts/proxy_bridge.py`) on 127.0.0.1 and tunnels to the upstream TLS proxy with cert check off. `PROXY_BRIDGE` overrides the upstream URL.
 
-Env vars: `MODE=web` (panel only, press Start) or `MODE=test` (default, panel + run on boot). `ACCESS_KEY` protects every route (cookie `key=<ACCESS_KEY>`, or `?key=` on API calls); leave it unset only for private deploys. `LIVE_FPS`, `BOARD_KEEP_S` (default 900) optional.
+Env vars: `MODE=web` (panel only, press Start) or `MODE=test` (default, panel + run on boot). The page `/` is always open; `ACCESS_KEY` protects `/live` and every `/api/` route (cookie `key=<ACCESS_KEY>`, or `?key=` on API calls); leave it unset only for private deploys. `LIVE_FPS`, `BOARD_KEEP_S` (default 900) optional.
 
 Site side (example, JS):
 ```js
