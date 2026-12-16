@@ -317,7 +317,7 @@ async def api_skip(request):
 
 # ---- live view: one screenshot every 2 s, served as a plain JPEG ----
 
-_JPEG_OPTS = {"type": "jpeg", "quality": 60, "timeout": 4000}
+_JPEG_OPTS = {"type": "jpeg", "quality": 55, "timeout": 3000}
 _SHOT = {"jpg": None, "ts": 0.0, "err": None, "task": None, "started": 0.0}
 
 
@@ -380,18 +380,8 @@ async def _shot_worker():
                     _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
                     _SHOT.setdefault("fails", 0)
                     _SHOT["fails"] += 1
-                    if _SHOT["fails"] == 4:
+                    if _SHOT["fails"] == 4 and os.environ.get("LIVE_DIAG"):
                         _dump_procs()
-                    if time.time() - _SHOT["ts"] > 5.0 and not _SHOT.get("_cdp_busy"):
-                        _SHOT["_cdp_busy"] = True
-                        try:
-                            fb = await _cdp_shot(page)
-                        finally:
-                            _SHOT["_cdp_busy"] = False
-                        if fb:
-                            _SHOT["jpg"] = fb
-                            _SHOT["ts"] = time.time()
-                            _SHOT["err"] = None
             if _SHOT["err"] and _SHOT["err"] != _SHOT.get("_logged"):
                 _SHOT["_logged"] = _SHOT["err"]
                 print(f"[live] shot error: {_SHOT['err']} (page={url[:60]})", flush=True)
