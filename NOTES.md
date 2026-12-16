@@ -102,3 +102,10 @@ If `ACCESS_KEY` is set, append `?key=<ACCESS_KEY>` to each URL (the browser need
 - Railway injects `PORT`; the panel listens on `0.0.0.0:$PORT`. One replica only (one browser).
 - Free/Trial sleeps when idle: keep the test under ~1 hour; Hobby/Trial RAM is needed (Free 0.5 GB is too small).
 - Do not push to git unless asked. No buying anything. Stop and report when the 20-account test is done.
+
+## Temp mail + inbox watcher (shortcuts/mailbox.py)
+
+- `POST /api/mail/new` — create a new instant mail.tm address; returns address, messages, link.
+- `GET /api/mail` — current address, inbox messages, latest Discord verification link.
+- Background watcher polls the inbox every 1.5 s; the signup run reuses the same mailbox.
+- Panel card "Temp mail" has New address and Copy address buttons.

@@ -26,6 +26,7 @@ from aiohttp import web
 
 from shortcuts import runtime
 from shortcuts.answer import BOARDS_DIR
+from shortcuts.mailbox import MAILBOX
 
 ACCESS_KEY = os.environ.get("ACCESS_KEY", "").strip()
 LIVE_FPS = float(os.environ.get("LIVE_FPS", "2.5"))
@@ -171,6 +172,20 @@ async def api_stop(request):
     return web.json_response({"stopped": True})
 
 
+# ---- instant temp mail + inbox watcher ----
+
+async def api_mail(request):
+    return web.json_response(MAILBOX.snapshot())
+
+
+async def api_mail_new(request):
+    try:
+        await MAILBOX.create()
+    except Exception as e:
+        return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=502)
+    return web.json_response(MAILBOX.snapshot())
+
+
 # ---- challenge relay ----
 
 async def api_challenge(request):
@@ -313,6 +328,8 @@ def make_app():
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/start", api_start)
     app.router.add_post("/api/stop", api_stop)
+    app.router.add_get("/api/mail", api_mail)
+    app.router.add_post("/api/mail/new", api_mail_new)
     app.router.add_get("/api/challenge", api_challenge)
     app.router.add_get("/api/screenshot/{id}", api_screenshot)
     app.router.add_post("/api/challenge/{id}/answer", api_answer)
@@ -391,6 +408,16 @@ _PAGE_HTML = r"""<!doctype html>
     <div class="hint">No challenge waiting. The browser is starting, or the live page is waiting for the next board.
 The site can pull challenges with GET /api/challenge and answer with POST /api/challenge/:id/answer.</div>
   </section>
+  <section class="card" id="mailCard">
+    <h2>Temp mail</h2>
+    <div class="row" style="margin:0 0 8px">
+      <button id="btnMail" class="primary">New address</button>
+      <button id="btnCopy">Copy address</button>
+    </div>
+    <div id="mailAddr" style="font-family:ui-monospace,monospace;word-break:break-all">no address yet</div>
+    <div id="mailLink" style="margin-top:6px"></div>
+    <div id="mailList" class="hint" style="margin-top:8px">Inbox is empty.</div>
+  </section>
 </div>
 <script>
 (() => {
@@ -449,6 +476,53 @@ The site can pull challenges with GET /api/challenge and answer with POST /api/c
     if (r.ok) { msg.textContent = 'Answer sent. Waiting for the next board...'; msg.className = 'ok'; log('answered', current.id, ans.board_type); current = null; challenge.classList.remove('show'); idleCard.style.display = ''; }
     else { msg.textContent = 'Send failed: ' + r.status; msg.className = 'err'; }
   };
+  function renderMail(m) {
+    $('mailAddr').textContent = m.address || 'no address yet';
+    const lk = $('mailLink'); lk.textContent = '';
+    if (m.link) {
+      const a = document.createElement('a');
+      a.href = m.link; a.target = '_blank'; a.rel = 'noreferrer';
+      a.textContent = 'Open verification link'; a.style.color = 'var(--accent)';
+      lk.appendChild(a);
+    }
+    const list = $('mailList');
+    if (!m.messages || !m.messages.length) {
+      list.textContent = m.error ? ('watcher error: ' + m.error) : 'Inbox is empty. Watching every 1.5 s.';
+      return;
+    }
+    list.textContent = '';
+    for (const msg of m.messages) {
+      const row = document.createElement('div');
+      row.style.cssText = 'padding:6px 0;border-top:1px solid var(--line)';
+      const head = document.createElement('div');
+      head.style.fontWeight = '600'; head.style.color = 'var(--text)';
+      head.textContent = (msg.from || '?') + ' - ' + (msg.subject || '(no subject)');
+      const body = document.createElement('div');
+      body.textContent = msg.preview || '';
+      row.appendChild(head); row.appendChild(body);
+      list.appendChild(row);
+    }
+  }
+  async function mailTick() {
+    try {
+      const r = await api('/api/mail'); if (!r.ok) return;
+      renderMail(await r.json());
+    } catch (e) {}
+  }
+  $('btnMail').onclick = async () => {
+    $('mailAddr').textContent = 'creating...';
+    const r = await api('/api/mail/new', {method:'POST'});
+    const j = await r.json().catch(()=>({}));
+    if (r.ok) { renderMail(j); log('mail:', j.address); }
+    else { $('mailAddr').textContent = 'error: ' + (j.error || r.status); }
+  };
+  $('btnCopy').onclick = async () => {
+    const a = $('mailAddr').textContent.trim();
+    if (!a || a === 'no address yet') return;
+    try { await navigator.clipboard.writeText(a); log('mail copied'); } catch (e) {}
+  };
+  setInterval(mailTick, 2000); mailTick();
+
   $('btnSkip').onclick = async () => {
     if (!current) return;
     await api('/api/challenge/' + encodeURIComponent(current.id) + '/skip', {method:'POST'});

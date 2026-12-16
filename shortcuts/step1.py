@@ -226,60 +226,18 @@ async def preflight():
 # ---------- temp mail (mail.tm API) ----------
 
 class TempMail:
-    def __init__(self, rng):
-        self.base = os.environ.get("TEMPMAIL_BASE", "https://api.mail.tm").rstrip("/")
-        self.rng = rng
-        self.token = None
-        self.address = None
+    """Per-account view of the shared instant mailbox (shortcuts/mailbox.py)."""
 
-    def _headers(self):
-        return {"Authorization": f"Bearer {self.token}"}
+    def __init__(self, rng):
+        self.rng = rng
 
     async def create(self):
-        async with httpx.AsyncClient(timeout=30) as c:
-            r = await c.get(f"{self.base}/domains")
-            r.raise_for_status()
-            doms = [d for d in r.json().get("hydra:member", []) if d.get("isActive", True)]
-            if not doms:
-                raise RuntimeError("TEMPMAIL_NO_DOMAIN")
-            domain = doms[0]["domain"]
-            local = "u" + "".join(self.rng.choice(string.ascii_lowercase + string.digits) for _ in range(11))
-            address = f"{local}@{domain}"
-            password = "".join(self.rng.choice(string.ascii_letters + string.digits) for _ in range(16))
-            r = await c.post(f"{self.base}/accounts", json={"address": address, "password": password})
-            r.raise_for_status()
-            r = await c.post(f"{self.base}/token", json={"address": address, "password": password})
-            r.raise_for_status()
-            self.token = r.json()["token"]
-            self.address = address
-            return address
+        from shortcuts.mailbox import MAILBOX
+        return await MAILBOX.create(self.rng)
 
     async def wait_link(self, timeout=120.0, poll=1.0):
-        deadline = time.monotonic() + timeout
-        seen = set()
-        async with httpx.AsyncClient(timeout=30) as c:
-            while time.monotonic() < deadline:
-                try:
-                    r = await c.get(f"{self.base}/messages?page=1", headers=self._headers())
-                    r.raise_for_status()
-                    for m in r.json().get("hydra:member", []):
-                        mid = m.get("id")
-                        if mid in seen:
-                            continue
-                        seen.add(mid)
-                        r2 = await c.get(f"{self.base}/messages/{mid}", headers=self._headers())
-                        if r2.status_code != 200:
-                            continue
-                        full = r2.json()
-                        blob = " ".join(str(full.get(k, "")) for k in ("text", "html", "subject", "from"))
-                        for link in re.findall(r'https?://[^\s"\'<>]+', blob):
-                            low = link.lower()
-                            if "discord.com" in low or "discord.gg" in low:
-                                return link.replace("&amp;", "&")
-                except Exception as e:
-                    print(f"[mail] poll error: {type(e).__name__}: {e}", flush=True)
-                await asyncio.sleep(poll)
-        return None
+        from shortcuts.mailbox import MAILBOX
+        return await MAILBOX.wait_link(timeout=timeout, poll=poll)
 
 
 # ---------- identity ----------
