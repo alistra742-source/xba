@@ -188,6 +188,27 @@ async def api_mail_new(request):
     return web.json_response(MAILBOX.snapshot())
 
 
+# ---- proxy bridge check (debug) ----
+
+async def api_netcheck(request):
+    """Fetch a URL through the local proxy bridge to test proxy reachability."""
+    from shortcuts.proxy_bridge import _BRIDGE
+    import httpx
+    port = _BRIDGE.get("port")
+    url = request.query.get("url", "https://discord.com/register")
+    out = {"bridge_port": port, "url": url}
+    if not port:
+        return web.json_response(out)
+    t = time.monotonic()
+    try:
+        async with httpx.AsyncClient(proxy=f"http://127.0.0.1:{port}", timeout=25, verify=False) as c:
+            r = await c.get(url)
+        out.update({"code": r.status_code, "bytes": len(r.content), "s": round(time.monotonic() - t, 2)})
+    except Exception as e:
+        out.update({"error": f"{type(e).__name__}: {str(e)[:200]}", "s": round(time.monotonic() - t, 2)})
+    return web.json_response(out)
+
+
 # ---- challenge relay ----
 
 async def api_challenge(request):
@@ -349,6 +370,7 @@ def make_app():
     app.router.add_post("/api/start", api_start)
     app.router.add_post("/api/stop", api_stop)
     app.router.add_get("/api/mail", api_mail)
+    app.router.add_get("/api/netcheck", api_netcheck)
     app.router.add_post("/api/mail/new", api_mail_new)
     app.router.add_get("/api/challenge", api_challenge)
     app.router.add_get("/api/screenshot/{id}", api_screenshot)
