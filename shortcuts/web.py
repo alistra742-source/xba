@@ -17,6 +17,7 @@ panel is open — set ACCESS_KEY for any public deployment.
 """
 import asyncio
 import contextlib
+import io
 import json
 import os
 import time
@@ -231,16 +232,32 @@ async def api_skip(request):
 _JPEG_OPTS = {"type": "jpeg", "quality": 70, "timeout": 5000}
 
 
-_GRAB = {"task": None}
+def _placeholder_jpeg():
+    """A valid black JPEG frame, so the live stream is always real MJPEG."""
+    try:
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 360), (8, 12, 20)).save(buf, "JPEG", quality=50)
+        return buf.getvalue()
+    except Exception:
+        return b""
+
+
+_PLACEHOLDER = _placeholder_jpeg()
+_GRAB = {"task": None, "t": 0.0}
 
 
 async def _grab(page):
     """One screenshot at a time; never block the live loop on a slow browser."""
     prev = _GRAB["task"]
     if prev is not None and not prev.done():
-        return None
+        # A cancelled screenshot can stay pending inside the driver; start a
+        # fresh attempt after a few seconds instead of waiting forever.
+        if time.monotonic() - _GRAB["t"] < 6.0:
+            return None
     task = asyncio.get_running_loop().create_task(page.screenshot(**_JPEG_OPTS))
     _GRAB["task"] = task
+    _GRAB["t"] = time.monotonic()
 
     def _done(t):
         if not t.cancelled() and t.exception() is not None:
@@ -272,14 +289,14 @@ async def live(request):
             jpg = None
             if page is not None:
                 jpg = await _grab(page)
+            if not jpg:
+                jpg = _PLACEHOLDER
             if jpg:
                 await resp.write(
                     b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                     + str(len(jpg)).encode() + b"\r\nX-When: " + str(time.time()).encode()
                     + b"\r\n\r\n" + jpg + b"\r\n"
                 )
-            else:
-                await resp.write(b"--frame\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nidle.\r\n")
             await asyncio.sleep(interval)
     except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
         pass
