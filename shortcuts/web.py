@@ -349,7 +349,7 @@ async def _shot_worker():
     while True:
         t0 = time.monotonic()
         page = runtime.page()
-        if page is not None:
+        if page is not None and not os.environ.get("LIVE_PAUSE"):
             url = getattr(page, "url", "") or ""
             task = _SHOT["task"]
             if url.startswith("http") and (
