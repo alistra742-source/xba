@@ -1,0 +1,3 @@
+camoucat[geoip]==0.5.12
+httpx
+pillow
