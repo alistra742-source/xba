@@ -83,18 +83,24 @@ def _to_edge(rng, x, y, w, h):
             for i in range(1, n + 1)] + [(tx, ty)]
 
 async def _maybe_scroll(page, rng):
-    ok = await page.evaluate("""() => {
-        const s = document.scrollingElement;
-        return !!s && s.scrollHeight > innerHeight + 250 &&
-               (!document.activeElement || document.activeElement === document.body);
-    }""")
+    try:
+        ok = await page.evaluate("""() => {
+            const s = document.scrollingElement;
+            return !!s && s.scrollHeight > innerHeight + 250 &&
+                   (!document.activeElement || document.activeElement === document.body);
+        }""")
+    except Exception:
+        return
     if not ok or rng.random() > 0.18:
         return
     dy = rng.uniform(40, 110) * rng.choice((1, -1))
-    room = await page.evaluate("""dy => {
-        const s = document.scrollingElement, y = scrollY;
-        return dy > 0 ? y + dy <= s.scrollHeight - innerHeight : y + dy >= 0;
-    }""", dy)
+    try:
+        room = await page.evaluate("""dy => {
+            const s = document.scrollingElement, y = scrollY;
+            return dy > 0 ? y + dy <= s.scrollHeight - innerHeight : y + dy >= 0;
+        }""", dy)
+    except Exception:
+        return
     if room:
         await page.mouse.wheel(0, dy)
         await asyncio.sleep(rng.uniform(0.15, 0.4))
@@ -108,7 +114,10 @@ async def bored_mouse(page, wait_until, rng, allow_scroll=False):
     w, h = vp["width"], vp["height"]
     if st["xy"] is None:
         st["xy"] = (rng.uniform(w*0.3, w*0.7), rng.uniform(h*0.3, h*0.7))
-        await page.mouse.move(*st["xy"])
+        try:
+            await page.mouse.move(*st["xy"])
+        except Exception:
+            await asyncio.sleep(0.1)
     if not wait_until():
         await asyncio.sleep(rng.uniform(0.04, 0.22))     # do not start on the same tick as load
 
@@ -132,8 +141,12 @@ async def bored_mouse(page, wait_until, rng, allow_scroll=False):
             if wait_until():
                 st["xy"] = (x, y); return       # stop inside the stroke
             nx = min(max(nx, 1), w - 1); ny = min(max(ny, 1), h - 1)
-            await page.mouse.move(nx, ny)       # myuri shapes this stroke
-            x, y = nx, ny
+            try:
+                await page.mouse.move(nx, ny)   # myuri shapes this stroke
+                x, y = nx, ny
+            except Exception:
+                await asyncio.sleep(0.1)       # page navigating; skip this point
+                continue
             st["xy"] = (x, y)
             if rng.random() < 0.10:
                 await _nap(rng.uniform(0.10, 0.5), wait_until)
