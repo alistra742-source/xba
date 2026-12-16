@@ -78,7 +78,8 @@ async def browser_proxy():
     username = os.environ.get("PROXY_USER", "").strip()
     password = os.environ.get("PROXY_PASS", "").strip()
     bridge = os.environ.get("PROXY_BRIDGE", "").strip()
-    if not bridge and server.lower().startswith("https://") and username:
+    direct = os.environ.get("PROXY_DIRECT", "").strip().lower() in ("1", "true", "yes")
+    if not bridge and not direct and server.lower().startswith("https://") and username:
         from urllib.parse import quote, urlparse
         u = urlparse(server)
         cred = f"{quote(username, safe='')}:{quote(password, safe='')}"
