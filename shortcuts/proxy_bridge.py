@@ -14,6 +14,7 @@ import ssl
 from urllib.parse import unquote, urlparse
 
 _BRIDGE = {"task": None, "port": None, "upstream": None}
+_STATS = {"conn": 0, "up_fail": 0}
 
 
 def _parse(url):
@@ -41,10 +42,16 @@ def _rewrite_headers(head, auth_value):
     return b"\r\n".join(out)
 
 
+_IDLE_S = 90.0
+
+
 async def _pipe(reader, writer):
     try:
         while True:
-            data = await reader.read(65536)
+            try:
+                data = await asyncio.wait_for(reader.read(65536), timeout=_IDLE_S)
+            except asyncio.TimeoutError:
+                break
             if not data:
                 break
             writer.write(data)
@@ -64,6 +71,10 @@ async def _handle(client_r, client_w, scheme, host, port, auth_value):
         with contextlib.suppress(Exception):
             client_w.close()
         return
+    first = head.split(b"\r\n", 1)[0][:200]
+    _STATS["conn"] += 1
+    if not first[:7].upper() == b"CONNECT":
+        print(f"[bridge] request {first!r}", flush=True)
     try:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
@@ -77,6 +88,7 @@ async def _handle(client_r, client_w, scheme, host, port, auth_value):
         up_w.write(_rewrite_headers(head, auth_value))
         await up_w.drain()
     except Exception as e:
+        _STATS["up_fail"] += 1
         print(f"[bridge] upstream connect failed: {type(e).__name__}: {e}", flush=True)
         with contextlib.suppress(Exception):
             client_w.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")

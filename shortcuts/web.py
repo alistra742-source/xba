@@ -209,6 +209,56 @@ async def api_netcheck(request):
     return web.json_response(out)
 
 
+# ---- manual browser control (take over the live page) ----
+# POST /api/ctl?key=...  {"op": "goto", "url": "..."}
+#                         {"op": "click", "x": 100, "y": 200}
+#                         {"op": "type", "text": "..."}
+#                         {"op": "key", "key": "Enter"}
+#                         {"op": "fill", "selector": "input[name=email]", "text": "..."}
+#                         {"op": "click_sel", "selector": "button[type=submit]"}
+#                         {"op": "eval", "js": "document.title"}
+
+async def api_ctl(request):
+    page = runtime.page()
+    if page is None:
+        return web.json_response({"error": "no page"}, status=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "bad json"}, status=400)
+    op = body.get("op")
+    out = {"ok": True, "op": op}
+    try:
+        if op == "goto":
+            await asyncio.wait_for(page.goto(body["url"], wait_until="domcontentloaded", timeout=45), timeout=50)
+        elif op == "click":
+            await page.mouse.click(float(body["x"]), float(body["y"]))
+        elif op == "type":
+            await page.keyboard.type(str(body.get("text", "")), delay=40)
+        elif op == "key":
+            await page.keyboard.press(str(body["key"]))
+        elif op == "fill":
+            loc = page.locator(body["selector"]).first
+            await loc.wait_for(state="visible", timeout=8000)
+            await loc.click()
+            await page.keyboard.type(str(body.get("text", "")), delay=30)
+        elif op == "click_sel":
+            loc = page.locator(body["selector"]).first
+            await loc.wait_for(state="visible", timeout=8000)
+            box = await loc.bounding_box()
+            await page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        elif op == "eval":
+            out["result"] = await page.evaluate(body["js"])
+        elif op == "wait_sel":
+            await page.wait_for_selector(body["selector"], timeout=float(body.get("timeout", 15)) * 1000)
+        else:
+            return web.json_response({"error": "unknown op"}, status=400)
+        out["url"] = page.url
+    except Exception as e:
+        out = {"ok": False, "op": op, "error": f"{type(e).__name__}: {_first_line(e)}", "url": getattr(page, "url", None)}
+    return web.json_response(out)
+
+
 # ---- challenge relay ----
 
 async def api_challenge(request):
@@ -371,6 +421,7 @@ def make_app():
     app.router.add_post("/api/stop", api_stop)
     app.router.add_get("/api/mail", api_mail)
     app.router.add_get("/api/netcheck", api_netcheck)
+    app.router.add_post("/api/ctl", api_ctl)
     app.router.add_post("/api/mail/new", api_mail_new)
     app.router.add_get("/api/challenge", api_challenge)
     app.router.add_get("/api/screenshot/{id}", api_screenshot)

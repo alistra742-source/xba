@@ -398,22 +398,12 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
         goto_task = asyncio.create_task(
             page.goto("https://discord.com/register", wait_until="domcontentloaded", timeout=45000)
         )
-        flag = {"done": False}
-        flag_task = asyncio.create_task(_flag_when(goto_task, flag))
-        try:
-            await asyncio.wait_for(
-                bored_mouse(page, lambda: flag["done"], rng, allow_scroll=False), timeout=55.0
-            )
-        except asyncio.TimeoutError:
-            print(f"[acc {acc_id}] idle mouse timeout, continuing to await goto", flush=True)
         try:
             await goto_task
-            flag_task.cancel()
             last_err = None
             break
         except Exception as e:
             last_err = e
-            flag_task.cancel()
             msg = str(e).splitlines()[0]
             print(f"[acc {acc_id}] goto attempt {attempt}/3 failed: {type(e).__name__}: {msg}", flush=True)
             with contextlib.suppress(Exception):
@@ -431,14 +421,14 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
     await fill_signup_form(page, ident, rng)
     print(f"[acc {acc_id}] form filled", flush=True)
 
-    # captcha can show inline before submit
-    rec["stage"] = "captcha"
-    print(f"[acc {acc_id}] stage=captcha", flush=True)
-    cap = await solve_captcha(page, rng, max_failed_boards=2)
-    rec["boards"].extend(cap["boards"])
-    print(f"[acc {acc_id}] captcha status={cap['status']} boards={len(cap['boards'])}", flush=True)
-    if cap["status"] == "failed":
-        return False, "captcha", cap["error_code"] or "CAPTCHA_FAILED"
+    # human movement over the form before submitting (fast, not idle)
+    rec["stage"] = "move"
+    try:
+        await asyncio.wait_for(
+            bored_mouse(page, lambda: False, rng, allow_scroll=False), timeout=1.6
+        )
+    except Exception:
+        pass
 
     # submit
     rec["stage"] = "submit"
