@@ -96,7 +96,7 @@ If `ACCESS_KEY` is set, append `?key=<ACCESS_KEY>` to each URL (the browser need
 
 ## Deploy notes
 - Railway: new project from the GitHub repo, builder = Dockerfile. Volume at `/data`. Single replica, 1 browser at a time. Do not scale replicas (Camoufox issue #709).
-- Env vars (Railway only, never git): `MODE` (`preflight` | `test`), `PROXY_SERVER`, `PROXY_USER`, `PROXY_PASS`, `MAX_ACCOUNTS=20`, optional `INVITES` (comma-separated), `ANSWER_TIMEOUT_S` (default 90), `TEMPMAIL_BASE` (default `https://api.mail.tm`).
+- Env vars (Railway only, never git): `MODE` (`preflight` | `test`), `PROXY_SERVER`, `PROXY_USER`, `PROXY_PASS`, `MAX_ACCOUNTS=20`, optional `INVITES` (comma-separated), `ANSWER_TIMEOUT_S` (default 90), `MAIL_PROVIDER` (`maildrop` default, Discord-friendly maildrop.cc; `mailtm` for mail.tm), `TEMPMAIL_BASE` (default `https://api.mail.tm`), `MAILDROP_DOMAIN` (default `maildrop.cc`).
 - Run `MODE=preflight` first. Read the log lines `a)`, `b)`, `c)`. Then run `MODE=test`. Test mode runs preflight first and aborts on fail.
 - Public port: Railway routes to `$PORT` (settings -> Networking -> Generate Domain or add the port). `railway.toml` sets Dockerfile builder and the `/data` volume. Set `ACCESS_KEY` for any public deployment.
 - Railway injects `PORT`; the panel listens on `0.0.0.0:$PORT`. One replica only (one browser).
@@ -105,7 +105,7 @@ If `ACCESS_KEY` is set, append `?key=<ACCESS_KEY>` to each URL (the browser need
 
 ## Temp mail + inbox watcher (shortcuts/mailbox.py)
 
-- `POST /api/mail/new` — create a new instant mail.tm address; returns address, messages, link.
+- `POST /api/mail/new` — create a new instant address; returns provider, address, messages, link. Default provider is maildrop.cc (`MAIL_PROVIDER=mailtm` switches to mail.tm).
 - `GET /api/mail` — current address, inbox messages, latest Discord verification link.
 - Background watcher polls the inbox every 1.5 s; the signup run reuses the same mailbox.
 - Panel card "Temp mail" has New address and Copy address buttons.

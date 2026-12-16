@@ -288,11 +288,16 @@ async def _fill(page, selector, value, rng, required=True, wait_ms=15000):
 
 
 async def fill_signup_form(page, ident, rng):
-    await _fill(page, 'input[name="email"]', ident["email"], rng)
-    await _fill(page, 'input[name="global_name"]', ident["display_name"], rng, required=False)
-    await _fill(page, 'input[name="username"]', ident["username"], rng)
-    await _fill(page, 'input[name="password"]', ident["password"], rng)
+    for sel, val, req in (
+        ('input[name="email"]', ident["email"], True),
+        ('input[name="global_name"]', ident["display_name"], False),
+        ('input[name="username"]', ident["username"], True),
+        ('input[name="password"]', ident["password"], True),
+    ):
+        print(f"[fill] {sel}", flush=True)
+        await _fill(page, sel, val, rng, required=req)
     for name, key in (("dob_month", "dob_month"), ("dob_day", "dob_day"), ("dob_year", "dob_year")):
+        print(f"[fill] {name}", flush=True)
         sel = page.locator(f'select[name="{name}"]').first
         if await sel.count() > 0 and await sel.is_visible():
             await sel.select_option(str(int(ident[key])))
@@ -381,6 +386,8 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
     ident = make_identity(rng)
     ident["email"] = address
 
+    print(f"[acc {acc_id}] stage=load", flush=True)
+
     # load signup page with idle cursor
     rec["stage"] = "load"
     t_load = time.monotonic()
@@ -388,25 +395,37 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
         page.goto("https://discord.com/register", wait_until="domcontentloaded", timeout=60000)
     )
     flag = {"done": False}
-    asyncio.create_task(_flag_when(goto_task, flag))
-    await bored_mouse(page, lambda: flag["done"], rng, allow_scroll=False)
+    flag_task = asyncio.create_task(_flag_when(goto_task, flag))
+    try:
+        await asyncio.wait_for(
+            bored_mouse(page, lambda: flag["done"], rng, allow_scroll=False), timeout=75.0
+        )
+    except asyncio.TimeoutError:
+        print(f"[acc {acc_id}] idle mouse timeout, continuing to await goto", flush=True)
     await goto_task
+    flag_task.cancel()
     rec["load_s"] = round(time.monotonic() - t_load, 2)
+    print(f"[acc {acc_id}] loaded in {rec['load_s']}s", flush=True)
     await page.wait_for_selector('input[name="email"]', timeout=25000)
+    print(f"[acc {acc_id}] stage=fill", flush=True)
 
     # fill the form
     rec["stage"] = "fill"
     await fill_signup_form(page, ident, rng)
+    print(f"[acc {acc_id}] form filled", flush=True)
 
     # captcha can show inline before submit
     rec["stage"] = "captcha"
+    print(f"[acc {acc_id}] stage=captcha", flush=True)
     cap = await solve_captcha(page, rng, max_failed_boards=2)
     rec["boards"].extend(cap["boards"])
+    print(f"[acc {acc_id}] captcha status={cap['status']} boards={len(cap['boards'])}", flush=True)
     if cap["status"] == "failed":
         return False, "captcha", cap["error_code"] or "CAPTCHA_FAILED"
 
     # submit
     rec["stage"] = "submit"
+    print(f"[acc {acc_id}] stage=submit", flush=True)
     if not await click_submit(page, rng):
         return False, "submit", "NO_SUBMIT_BUTTON"
 
