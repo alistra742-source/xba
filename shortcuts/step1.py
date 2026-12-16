@@ -688,6 +688,9 @@ async def _run_test(stop=None):
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
+                    import traceback
+                    print(f"[acc {acc_id}] exception at stage {rec.get('stage')}:", flush=True)
+                    traceback.print_exc()
                     ok, stage, err = False, rec.get("stage") or "exception", f"{type(e).__name__}: {e}"
                 rec["total_s"] = round(time.monotonic() - t0, 2)
                 if not ok:
