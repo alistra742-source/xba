@@ -391,21 +391,19 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
 
     print(f"[acc {acc_id}] stage=load", flush=True)
 
-    # load signup page with idle cursor; the proxy exit is flaky, so retry
+    # load signup page; the proxy exit is flaky, so retry. "commit" returns as
+    # soon as the response starts, the form is awaited by selector below.
     rec["stage"] = "load"
     t_load = time.monotonic()
     last_err = None
     for attempt in range(1, 4):
-        goto_task = asyncio.create_task(
-            page.goto("https://discord.com/register", wait_until="domcontentloaded", timeout=45000)
-        )
         try:
-            await goto_task
+            await page.goto("https://discord.com/register", wait_until="commit", timeout=45000)
             last_err = None
             break
         except Exception as e:
             last_err = e
-            msg = str(e).splitlines()[0]
+            msg = str(e).splitlines()[0] if str(e).strip() else ""
             print(f"[acc {acc_id}] goto attempt {attempt}/3 failed: {type(e).__name__}: {msg}", flush=True)
             with contextlib.suppress(Exception):
                 await page.goto("about:blank", timeout=5000)
@@ -413,8 +411,9 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
     if last_err is not None:
         raise last_err
     rec["load_s"] = round(time.monotonic() - t_load, 2)
-    print(f"[acc {acc_id}] loaded in {rec['load_s']}s", flush=True)
-    await page.wait_for_selector('input[name="email"]', timeout=25000)
+    print(f"[acc {acc_id}] committed in {rec['load_s']}s", flush=True)
+    await page.wait_for_selector('input[name="email"]', timeout=35000)
+    print(f"[acc {acc_id}] form visible", flush=True)
     print(f"[acc {acc_id}] stage=fill", flush=True)
 
     # fill the form
