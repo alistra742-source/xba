@@ -107,6 +107,8 @@ async def launch_browser(acc_id, prefs=None):
         "dom.ipc.processCount.extension": 1,
         "browser.cache.memory.enable": False,
         "browser.cache.memory.capacity": 0,
+        "browser.cache.disk.enable": False,
+        "browser.cache.disk.capacity": 0,
         "browser.sessionhistory.max_total_viewers": 0,
         "browser.sessionstore.max_tabs_undo": 0,
         "browser.sessionstore.max_windows_undo": 0,

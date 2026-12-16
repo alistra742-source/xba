@@ -246,8 +246,8 @@ async def api_skip(request):
 
 # ---- live view: one screenshot every 2 s, served as a plain JPEG ----
 
-_JPEG_OPTS = {"type": "jpeg", "quality": 70, "timeout": 5000}
-_SHOT = {"jpg": None, "ts": 0.0, "err": None}
+_JPEG_OPTS = {"type": "jpeg", "quality": 60, "timeout": 4000}
+_SHOT = {"jpg": None, "ts": 0.0, "err": None, "task": None, "started": 0.0}
 
 
 def _placeholder_jpeg():
@@ -270,18 +270,43 @@ def _first_line(exc):
 
 
 async def _shot_worker():
-    """Screenshot the shared page every 2 s; the newest frame is served by /live.jpg."""
+    """Screenshot the shared page about every 2 s; /live.jpg serves the newest frame.
+
+    Only one screenshot is in flight at a time so a stalled browser call cannot
+    pile up. Pages still on about:blank (navigation in progress) are skipped.
+    """
     while True:
         t0 = time.monotonic()
         page = runtime.page()
         if page is not None:
-            try:
-                jpg = await asyncio.wait_for(page.screenshot(**_JPEG_OPTS), timeout=3.5)
-                _SHOT["jpg"] = jpg
-                _SHOT["ts"] = time.time()
-                _SHOT["err"] = None
-            except Exception as e:
-                _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
+            url = getattr(page, "url", "") or ""
+            task = _SHOT["task"]
+            if url.startswith("http") and (
+                task is None or task.done() or time.monotonic() - _SHOT["started"] > 10.0
+            ):
+                task = asyncio.get_running_loop().create_task(page.screenshot(**_JPEG_OPTS))
+                _SHOT["task"] = task
+                _SHOT["started"] = time.monotonic()
+
+                def _done(t):
+                    if t.cancelled():
+                        return
+                    exc = t.exception()
+                    if exc is not None:
+                        _SHOT["err"] = f"{type(exc).__name__}: {_first_line(exc)}"
+
+                task.add_done_callback(_done)
+            task = _SHOT["task"]
+            if task is not None and not task.done():
+                try:
+                    jpg = await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
+                    _SHOT["jpg"] = jpg
+                    _SHOT["ts"] = time.time()
+                    _SHOT["err"] = None
+                except asyncio.TimeoutError:
+                    pass
+                except Exception as e:
+                    _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
         await asyncio.sleep(max(0.1, 2.0 - (time.monotonic() - t0)))
 
 
