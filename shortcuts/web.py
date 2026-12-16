@@ -155,6 +155,8 @@ async def index(request):
 async def status(request):
     st = runtime.status()
     st["pending"] = BOARDS.pending
+    st["shot_age"] = round(time.time() - _SHOT["ts"], 1) if _SHOT["ts"] else None
+    st["shot_err"] = _SHOT["err"]
     return web.json_response(st)
 
 
@@ -242,13 +244,13 @@ async def api_skip(request):
     return web.json_response({"ok": True})
 
 
-# ---- live view ----
+# ---- live view: one screenshot every 2 s, served as a plain JPEG ----
 
 _JPEG_OPTS = {"type": "jpeg", "quality": 70, "timeout": 5000}
+_SHOT = {"jpg": None, "ts": 0.0, "err": None}
 
 
 def _placeholder_jpeg():
-    """A valid black JPEG frame, so the live stream is always real MJPEG."""
     try:
         from PIL import Image
         buf = io.BytesIO()
@@ -259,75 +261,37 @@ def _placeholder_jpeg():
 
 
 _PLACEHOLDER = _placeholder_jpeg()
-_GRAB = {"task": None, "t": 0.0}
 
 
-async def _grab(page):
-    """One screenshot at a time; never block the live loop on a slow browser."""
-    prev = _GRAB["task"]
-    if prev is not None and not prev.done():
-        # A cancelled screenshot can stay pending inside the driver; start a
-        # fresh attempt after a few seconds instead of waiting forever.
-        if time.monotonic() - _GRAB["t"] < 6.0:
-            return None
-    task = asyncio.get_running_loop().create_task(page.screenshot(**_JPEG_OPTS))
-    _GRAB["task"] = task
-    _GRAB["t"] = time.monotonic()
-
-    def _done(t):
-        if not t.cancelled():
-            exc = t.exception()
-            if exc is not None:
-                print(f"[live] screenshot error: {type(exc).__name__}: {exc}", flush=True)
-
-    task.add_done_callback(_done)
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=4.0)
-    except Exception as e:
-        print(f"[live] grab failed: {type(e).__name__}: {str(e).splitlines()[0][:120]}", flush=True)
-        with contextlib.suppress(Exception):
-            task.cancel()
-        return None
+def _first_line(exc):
+    text = str(exc).strip()
+    lines = text.splitlines() if text else []
+    return (lines[0] if lines else "")[:160] or type(exc).__name__
 
 
-async def live(request):
-    print("[live] client connected", flush=True)
-    resp = web.StreamResponse(
-        status=200,
-        headers={
-            "Content-Type": "multipart/x-mixed-replace; boundary=frame",
-            "Cache-Control": "no-store, no-cache, must-revalidate",
-            "Pragma": "no-cache",
-        },
+async def _shot_worker():
+    """Screenshot the shared page every 2 s; the newest frame is served by /live.jpg."""
+    while True:
+        t0 = time.monotonic()
+        page = runtime.page()
+        if page is not None:
+            try:
+                jpg = await asyncio.wait_for(page.screenshot(**_JPEG_OPTS), timeout=3.5)
+                _SHOT["jpg"] = jpg
+                _SHOT["ts"] = time.time()
+                _SHOT["err"] = None
+            except Exception as e:
+                _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
+        await asyncio.sleep(max(0.1, 2.0 - (time.monotonic() - t0)))
+
+
+async def live_jpg(request):
+    jpg = _SHOT["jpg"] or _PLACEHOLDER
+    return web.Response(
+        body=jpg,
+        content_type="image/jpeg",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
-    await resp.prepare(request)
-    print("[live] response prepared", flush=True)
-    interval = 1.0 / max(0.5, LIVE_FPS)
-    n = 0
-    try:
-        while True:
-            page = runtime.page()
-            jpg = None
-            if page is not None:
-                jpg = await _grab(page)
-            n += 1
-            if n <= 3:
-                print(f"[live] frame {n} page={page is not None} jpg={bool(jpg)}", flush=True)
-            if not jpg:
-                jpg = _PLACEHOLDER
-            if jpg:
-                await resp.write(
-                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                    + str(len(jpg)).encode() + b"\r\nX-When: " + str(time.time()).encode()
-                    + b"\r\n\r\n" + jpg + b"\r\n"
-                )
-            await asyncio.sleep(interval)
-    except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
-        pass
-    finally:
-        with contextlib.suppress(Exception):
-            await resp.write_eof()
-    return resp
 
 
 async def _mem_logger():
@@ -345,14 +309,17 @@ async def _mem_logger():
 
 
 async def _on_startup(app):
-    asyncio.get_running_loop().create_task(_mem_logger())
+    loop = asyncio.get_running_loop()
+    loop.create_task(_mem_logger())
+    loop.create_task(_shot_worker())
 
 
 def make_app():
     app = web.Application(middlewares=[_auth_mw], client_max_size=1024 * 1024)
     app.on_startup.append(_on_startup)
     app.router.add_get("/", index)
-    app.router.add_get("/live", live)
+    app.router.add_get("/live", live_jpg)
+    app.router.add_get("/live.jpg", live_jpg)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/start", api_start)
     app.router.add_post("/api/stop", api_stop)
@@ -476,8 +443,8 @@ The site can pull challenges with GET /api/challenge and answer with POST /api/c
     } catch (e) {}
   }
   setInterval(refreshStatus, 2000); refreshStatus();
-  function liveTick() { live.src = '/live?t=' + Date.now(); }
-  liveTick();
+  function liveTick() { live.src = '/live.jpg?t=' + Date.now(); }
+  liveTick(); setInterval(liveTick, 2000);
 
   $('keyBtn').onclick = () => { const k = $('keyInput').value.trim(); if (!k) return; document.cookie = 'key=' + encodeURIComponent(k) + '; path=/; samesite=lax'; location.reload(); };
   $('btnStart').onclick = async () => { const r = await api('/api/start', {method:'POST'}); const j = await r.json().catch(()=>({})); log('start:', r.ok ? 'ok' : (j.error||r.status)); refreshStatus(); };
