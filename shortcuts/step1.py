@@ -68,7 +68,26 @@ def proxy_cfg():
 
 
 def proxy_label():
-    return proxy_cfg()["server"] or "none"
+    return os.environ.get("PROXY_SERVER", "").strip() or "none"
+
+
+async def browser_proxy():
+    """Proxy dict for the browser. An https:// upstream (or PROXY_BRIDGE) is
+    reached through the local plain-HTTP bridge in shortcuts/proxy_bridge.py."""
+    server = os.environ.get("PROXY_SERVER", "").strip()
+    username = os.environ.get("PROXY_USER", "").strip()
+    password = os.environ.get("PROXY_PASS", "").strip()
+    bridge = os.environ.get("PROXY_BRIDGE", "").strip()
+    if not bridge and server.lower().startswith("https://") and username:
+        from urllib.parse import quote, urlparse
+        u = urlparse(server)
+        cred = f"{quote(username, safe='')}:{quote(password, safe='')}"
+        bridge = f"https://{cred}@{u.hostname}:{u.port or 443}{u.path or ''}"
+    if bridge:
+        from shortcuts.proxy_bridge import ensure_bridge
+        local = await ensure_bridge(bridge)
+        return {"server": local, "username": "", "password": ""}
+    return {"server": server, "username": username, "password": password}
 
 
 async def launch_browser(acc_id, prefs=None):
@@ -77,7 +96,7 @@ async def launch_browser(acc_id, prefs=None):
     os.makedirs(user_dir, exist_ok=True)
     kwargs = {
         "headless": "virtual",                 # Xvfb; docs recommend this over headless=True
-        "proxy": proxy_cfg(),
+        "proxy": await browser_proxy(),
         "geoip": True,                         # timezone/locale/location follow proxy exit IP
         "humanize": humanize_dict(),
         "persistent_context": True,
@@ -139,7 +158,7 @@ async def preflight():
             await page.goto("https://api.ipify.org", wait_until="domcontentloaded", timeout=30000)
             exit_ip = (await page.inner_text("body")).strip()
             geo = {"ip": exit_ip}
-        a_ok = bool(exit_ip) and exit_ip != proxy_cfg()["server"]
+        a_ok = bool(exit_ip) and exit_ip != proxy_label()
         print(f"[preflight] a) exit_ip: {exit_ip}  {'PASS' if a_ok else 'FAIL'}", flush=True)
         ok = ok and a_ok
 

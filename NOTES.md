@@ -74,6 +74,8 @@ Routes:
 - `POST /api/challenge/<id>/answer` — JSON answer (same shape as `<id>.answer.json`). Written to `/data/boards/<id>.answer.json`; the solver picks it up within 0.2 s.
 - `POST /api/challenge/<id>/skip` — writes `{unsure:true}`, board fails with no click.
 
+Proxy: Railway blocks outbound port 8080. Set `PROXY_SERVER` to the provider's TLS port (for nullproxies: `https://global.nullproxies.com:8443`). On an `https://` PROXY_SERVER the app starts a local bridge (`shortcuts/proxy_bridge.py`) on 127.0.0.1 and tunnels to the upstream TLS proxy with cert check off. `PROXY_BRIDGE` overrides the upstream URL.
+
 Env vars: `MODE=web` (panel only, press Start) or `MODE=test` (default, panel + run on boot). `ACCESS_KEY` protects every route (cookie `key=<ACCESS_KEY>`, or `?key=` on API calls); leave it unset only for private deploys. `LIVE_FPS`, `BOARD_KEEP_S` (default 900) optional.
 
 Site side (example, JS):
