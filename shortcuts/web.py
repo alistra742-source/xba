@@ -378,6 +378,10 @@ async def _shot_worker():
                     pass
                 except Exception as e:
                     _SHOT["err"] = f"{type(e).__name__}: {_first_line(e)}"
+                    _SHOT.setdefault("fails", 0)
+                    _SHOT["fails"] += 1
+                    if _SHOT["fails"] == 4:
+                        _dump_procs()
                     if time.time() - _SHOT["ts"] > 5.0 and not _SHOT.get("_cdp_busy"):
                         _SHOT["_cdp_busy"] = True
                         try:
@@ -392,6 +396,34 @@ async def _shot_worker():
                 _SHOT["_logged"] = _SHOT["err"]
                 print(f"[live] shot error: {_SHOT['err']} (page={url[:60]})", flush=True)
         await asyncio.sleep(max(0.1, 2.0 - (time.monotonic() - t0)))
+
+
+def _dump_procs():
+    """One-shot diagnostic: memory and top processes when the page stops responding."""
+    try:
+        lines = []
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                if ln.startswith(("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")):
+                    lines.append(ln.strip())
+        with open("/sys/fs/cgroup/memory.current") as f:
+            lines.append("cgroup_current_kb=" + str(int(f.read().strip()) // 1024))
+        print("[diag] " + " | ".join(lines), flush=True)
+        procs = []
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/status") as f:
+                    st = dict(ln.split(":", 1) for ln in f if ":" in ln)
+                rss = int(st.get("VmRSS", "0 kB").split()[0])
+                procs.append((rss, st.get("Name", "?").strip(), name))
+            except Exception:
+                pass
+        procs.sort(reverse=True)
+        print("[diag] top rss_kb: " + ", ".join(f"{n}:{nm}:{r}" for r, nm, n in procs[:8]), flush=True)
+    except Exception as e:
+        print(f"[diag] failed: {e}", flush=True)
 
 
 async def _cdp_shot(page, timeout=4.0):
