@@ -388,22 +388,37 @@ async def run_account(ctx, acc_id, rng, mail, invites, rec):
 
     print(f"[acc {acc_id}] stage=load", flush=True)
 
-    # load signup page with idle cursor
+    # load signup page with idle cursor; the proxy exit is flaky, so retry
     rec["stage"] = "load"
     t_load = time.monotonic()
-    goto_task = asyncio.create_task(
-        page.goto("https://discord.com/register", wait_until="domcontentloaded", timeout=60000)
-    )
-    flag = {"done": False}
-    flag_task = asyncio.create_task(_flag_when(goto_task, flag))
-    try:
-        await asyncio.wait_for(
-            bored_mouse(page, lambda: flag["done"], rng, allow_scroll=False), timeout=75.0
+    last_err = None
+    for attempt in range(1, 4):
+        goto_task = asyncio.create_task(
+            page.goto("https://discord.com/register", wait_until="domcontentloaded", timeout=45000)
         )
-    except asyncio.TimeoutError:
-        print(f"[acc {acc_id}] idle mouse timeout, continuing to await goto", flush=True)
-    await goto_task
-    flag_task.cancel()
+        flag = {"done": False}
+        flag_task = asyncio.create_task(_flag_when(goto_task, flag))
+        try:
+            await asyncio.wait_for(
+                bored_mouse(page, lambda: flag["done"], rng, allow_scroll=False), timeout=55.0
+            )
+        except asyncio.TimeoutError:
+            print(f"[acc {acc_id}] idle mouse timeout, continuing to await goto", flush=True)
+        try:
+            await goto_task
+            flag_task.cancel()
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            flag_task.cancel()
+            msg = str(e).splitlines()[0]
+            print(f"[acc {acc_id}] goto attempt {attempt}/3 failed: {type(e).__name__}: {msg}", flush=True)
+            with contextlib.suppress(Exception):
+                await page.goto("about:blank", timeout=5000)
+            await asyncio.sleep(2)
+    if last_err is not None:
+        raise last_err
     rec["load_s"] = round(time.monotonic() - t_load, 2)
     print(f"[acc {acc_id}] loaded in {rec['load_s']}s", flush=True)
     await page.wait_for_selector('input[name="email"]', timeout=25000)

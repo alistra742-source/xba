@@ -283,13 +283,15 @@ async def _grab(page):
     task.add_done_callback(_done)
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=4.0)
-    except Exception:
+    except Exception as e:
+        print(f"[live] grab failed: {type(e).__name__}: {str(e).splitlines()[0][:120]}", flush=True)
         with contextlib.suppress(Exception):
             task.cancel()
         return None
 
 
 async def live(request):
+    print("[live] client connected", flush=True)
     resp = web.StreamResponse(
         status=200,
         headers={
@@ -299,13 +301,18 @@ async def live(request):
         },
     )
     await resp.prepare(request)
+    print("[live] response prepared", flush=True)
     interval = 1.0 / max(0.5, LIVE_FPS)
+    n = 0
     try:
         while True:
             page = runtime.page()
             jpg = None
             if page is not None:
                 jpg = await _grab(page)
+            n += 1
+            if n <= 3:
+                print(f"[live] frame {n} page={page is not None} jpg={bool(jpg)}", flush=True)
             if not jpg:
                 jpg = _PLACEHOLDER
             if jpg:
