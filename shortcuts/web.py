@@ -275,8 +275,10 @@ async def _grab(page):
     _GRAB["t"] = time.monotonic()
 
     def _done(t):
-        if not t.cancelled() and t.exception() is not None:
-            pass
+        if not t.cancelled():
+            exc = t.exception()
+            if exc is not None:
+                print(f"[live] screenshot error: {type(exc).__name__}: {exc}", flush=True)
 
     task.add_done_callback(_done)
     try:
@@ -321,8 +323,27 @@ async def live(request):
     return resp
 
 
+async def _mem_logger():
+    """Print cgroup memory use so OOM kills can be seen in the deploy log."""
+    while True:
+        try:
+            with open("/sys/fs/cgroup/memory.current") as f:
+                cur = int(f.read().strip())
+            with open("/sys/fs/cgroup/memory.events") as f:
+                ev = " ".join(x for x in f.read().split() if x.isdigit())
+            print(f"[mem] cur_mb={cur // 1048576} events={ev}", flush=True)
+        except Exception:
+            pass
+        await asyncio.sleep(10)
+
+
+async def _on_startup(app):
+    asyncio.get_running_loop().create_task(_mem_logger())
+
+
 def make_app():
     app = web.Application(middlewares=[_auth_mw], client_max_size=1024 * 1024)
+    app.on_startup.append(_on_startup)
     app.router.add_get("/", index)
     app.router.add_get("/live", live)
     app.router.add_get("/api/status", status)

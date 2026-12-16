@@ -98,6 +98,7 @@ class MailBox:
             self._seen = set()
             self.created_at = time.time()
             self.updated_at = self.created_at
+        self._task = None
         self._ensure_watch()
         print(f"[mail] new address {address}", flush=True)
         return address
